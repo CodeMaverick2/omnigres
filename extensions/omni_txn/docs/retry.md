@@ -5,14 +5,15 @@ The algorthms
 are fairly typical, so repeating them manually doesn't always make a lot of sense. `omni_txn` provides `retry` procedure
 to handle such typical cases.
 
-|                  Parameter | Type    | Description                                                                               |
-|---------------------------:|---------|-------------------------------------------------------------------------------------------|
-|                  **stmts** | text    | Statement(s) to execute. Multiple statements separated by semicolon.                      |
-|           **max_attempts** | int     | Max number of times to retry. 0 means no retries. 10 by default.                          |
-|        **repeatable_read** | boolean | Use `REPEATABLE READ` instead of `SERIALIZABLE`. False by default.                        |
-| **collect_backoff_values** | boolean | Collect actual backoff values for inspection. False by default.                           |
-|                 **params** | record  | A record of parameters to pass to the statement. NULL by default                          |
-|              **linearize** | boolean | If a transaction should be [linearized](linearize.md) (_experimental_). False by default. |
+|                  Parameter | Type     | Description                                                                               |
+|---------------------------:|----------|-------------------------------------------------------------------------------------------|
+|                  **stmts** | text     | Statement(s) to execute. Multiple statements separated by semicolon.                      |
+|           **max_attempts** | int      | Max number of times to retry. 0 means no retries. 10 by default.                          |
+|        **repeatable_read** | boolean  | Use `REPEATABLE READ` instead of `SERIALIZABLE`. False by default.                        |
+| **collect_backoff_values** | boolean  | Collect actual backoff values for inspection. False by default.                           |
+|                 **params** | record   | A record of parameters to pass to the statement. NULL by default.                         |
+|              **linearize** | boolean  | If a transaction should be [linearized](linearize.md) (_experimental_). False by default. |
+|                **timeout** | interval | Maximum wall-clock time to keep retrying. NULL means no limit (default).                  |
 
 ## Retry attempt
 
@@ -86,6 +87,24 @@ Statement(s) passed to `omni_txn.retry` can be parameterized with the `params` a
 ```postgresql
 call omni_txn.retry($$ insert into tab values ($1) $$, params => row (1));
 ```
+
+## Timeout
+
+The `timeout` parameter bounds retrying by wall-clock time rather than attempt count. When the
+deadline is reached after a serialization failure, `retry` raises a serialization failure error
+instead of sleeping and retrying again.
+
+Both `max_attempts` and `timeout` can be set simultaneously — whichever limit is hit first stops
+the retries:
+
+```postgresql
+call omni_txn.retry($$
+  update inventory set quantity = quantity - 1 where product_name = 'Widget'
+$$, max_attempts => 100, timeout => '500ms');
+```
+
+Months are not permitted in the interval (their duration is ambiguous); use days, hours, minutes,
+seconds, or milliseconds instead.
 
 ## Debugging
 

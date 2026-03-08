@@ -188,6 +188,36 @@ tests:
       t: text
   - drop table tab
 
+- name: timeout null is accepted (backward compatibility)
+  transaction: false
+  tests:
+  - query: call omni_txn.retry($$select 1$$, timeout => null::interval)
+    transaction: false
+
+- name: timeout exceeded
+  transaction: false
+  tests:
+  - query: |
+      call omni_txn.retry($$select quantity from inventory where product_name = 'Widget';
+      select call_other_session();
+      update inventory set quantity = quantity + 20 where product_name = 'Widget';
+      $$, max_attempts => 1000, timeout => '1ms'::interval);
+    transaction: false
+    error: omni_txn.retry timeout exceeded
+  - rollback
+
+- name: max_attempts still fires before timeout when attempts run out first
+  transaction: false
+  tests:
+  - query: |
+      call omni_txn.retry($$select quantity from inventory where product_name = 'Widget';
+      select call_other_session() where omni_txn.current_retry_attempt() = 0;
+      update inventory set quantity = quantity + 20 where product_name = 'Widget';
+      $$, max_attempts => 0, timeout => '1h'::interval);
+    transaction: false
+    error: maximum number of retries (0) has been attempted
+  - rollback
+
 - name: predicate locks set up
   transaction: false
   tests:

@@ -8,6 +8,7 @@
 #include <tcop/pquery.h>
 #include <utils/builtins.h>
 #include <utils/snapmgr.h>
+#include <utils/timestamp.h>
 #if PG_MAJORVERSION_NUM < 17
 #include <utils/typcache.h>
 #endif
@@ -112,6 +113,22 @@ Datum retry(PG_FUNCTION_ARGS) {
   if (!PG_ARGISNULL(1)) {
     max_attempts = PG_GETARG_INT32(1);
   }
+
+  // Timeout parameter (arg 6): how long to keep retrying in wall-clock time
+  TimestampTz deadline = 0;
+  bool has_timeout = false;
+  if (!PG_ARGISNULL(6)) {
+    Interval *timeout_interval = PG_GETARG_INTERVAL_P(6);
+    if (timeout_interval->month != 0)
+      ereport(ERROR, errmsg("timeout interval must not contain months"));
+    int64 timeout_usecs =
+        timeout_interval->time + (int64)timeout_interval->day * USECS_PER_DAY;
+    if (timeout_usecs < 0)
+      ereport(ERROR, errmsg("timeout interval must not be negative"));
+    deadline = GetCurrentTimestamp() + timeout_usecs;
+    has_timeout = true;
+  }
+
   bool collect_backoff_values = false;
   if (!PG_ARGISNULL(3)) {
     collect_backoff_values = PG_GETARG_BOOL(3);
@@ -230,6 +247,19 @@ Datum retry(PG_FUNCTION_ARGS) {
       if (sqlerrcode == ERRCODE_T_R_SERIALIZATION_FAILURE) {
         error_context_stack = previous_error_context;
         FlushErrorState();
+
+        // Check if the wall-clock timeout has been exceeded before retrying
+        if (has_timeout && GetCurrentTimestamp() >= deadline) {
+          if (GetCurrentTransactionNestLevel() >= 2) {
+            RollbackAndReleaseCurrentSubTransaction();
+          }
+          MemoryContextSwitchTo(current_mcxt);
+          CurrentResourceOwner = oldowner;
+          SPI_rollback();
+          ereport(ERROR, errcode(sqlerrcode),
+                  errmsg("omni_txn.retry timeout exceeded"));
+        }
+
         if (++retry_attempts <= max_attempts) {
 
           int64 backoff_with_jitter_in_microsecs =
@@ -244,6 +274,14 @@ Datum retry(PG_FUNCTION_ARGS) {
             backoff_values = lappend_int(backoff_values, backoff_with_jitter_in_microsecs);
             // go back to the context where we were
             MemoryContextSwitchTo(current_mcxt);
+          }
+
+          // Clamp backoff sleep so we do not wait past the timeout deadline
+          if (has_timeout) {
+            int64 remaining_usecs = deadline - GetCurrentTimestamp();
+            if (remaining_usecs > 0 &&
+                backoff_with_jitter_in_microsecs > remaining_usecs)
+              backoff_with_jitter_in_microsecs = remaining_usecs;
           }
 
           // abort current transaction and start a new one
